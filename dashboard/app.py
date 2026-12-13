@@ -251,6 +251,63 @@ def compute_price_forecast(df: pd.DataFrame, signal, p_info: dict, steps: int = 
     }
 
 
+def compute_trade_setup(df: pd.DataFrame, signal, p_info: dict, forecast: dict) -> dict:
+    """
+    Calculate concrete Entry, Stop Loss (ATR-adjusted), and TP1/TP2/TP3 levels
+    plus Risk:Reward ratio so the user knows exact trade levels at a glance.
+    """
+    entry = float(df["close"].iloc[-1])
+    atr = float(df["ATR"].iloc[-1]) if "ATR" in df.columns and pd.notna(df["ATR"].iloc[-1]) else entry * config.STOP_LOSS_PCT
+
+    # Determine direction
+    if signal and signal.type == SignalType.BUY:
+        side = "BUY"
+        status_label = "🟢 ENTER LONG (BUY NOW)"
+    elif signal and signal.type == SignalType.SELL:
+        side = "SELL"
+        status_label = "🔴 ENTER SHORT (SELL NOW)"
+    else:
+        side = "BUY" if forecast["bias"] >= 0 else "SELL"
+        status_label = f"🟡 WAIT / WATCH ({'LONG' if side == 'BUY' else 'SHORT'} BIAS)"
+
+    # ATR-based Stop Loss distance (clamped between 1% and 5%)
+    raw_sl_pct = (atr * getattr(config, "ATR_SL_MULTIPLIER", 2.0)) / max(entry, 1e-9)
+    sl_pct = max(getattr(config, "ATR_SL_MIN_PCT", 0.01), min(getattr(config, "ATR_SL_MAX_PCT", 0.05), raw_sl_pct))
+
+    if side == "BUY":
+        stop_loss = round(entry * (1 - sl_pct), 2)
+        tp1 = round(entry * (1 + config.TAKE_PROFIT_LADDER[0]), 2)
+        tp2 = round(entry * (1 + config.TAKE_PROFIT_LADDER[1]), 2)
+        tp3 = round(entry * (1 + config.TAKE_PROFIT_LADDER[2]), 2)
+    else:
+        stop_loss = round(entry * (1 + sl_pct), 2)
+        tp1 = round(entry * (1 - config.TAKE_PROFIT_LADDER[0]), 2)
+        tp2 = round(entry * (1 - config.TAKE_PROFIT_LADDER[1]), 2)
+        tp3 = round(entry * (1 - config.TAKE_PROFIT_LADDER[2]), 2)
+
+    risk = abs(entry - stop_loss)
+    reward_tp1 = abs(tp1 - entry)
+    reward_tp2 = abs(tp2 - entry)
+    rr_tp1 = round(reward_tp1 / max(risk, 1e-9), 2)
+    rr_tp2 = round(reward_tp2 / max(risk, 1e-9), 2)
+
+    return {
+        "side": side,
+        "status_label": status_label,
+        "entry": round(entry, 2),
+        "stop_loss": stop_loss,
+        "sl_pct": sl_pct * 100.0,
+        "tp1": tp1,
+        "tp1_pct": config.TAKE_PROFIT_LADDER[0] * 100.0,
+        "tp2": tp2,
+        "tp2_pct": config.TAKE_PROFIT_LADDER[1] * 100.0,
+        "tp3": tp3,
+        "tp3_pct": config.TAKE_PROFIT_LADDER[2] * 100.0,
+        "rr_tp1": rr_tp1,
+        "rr_tp2": rr_tp2,
+    }
+
+
 def create_main_chart(df: pd.DataFrame, signal=None):
     """Create an all-in-one interactive candlestick chart with indicators, patterns & forecast."""
 
@@ -345,6 +402,29 @@ def create_main_chart(df: pd.DataFrame, signal=None):
         x=forecast["times"], y=forecast["projected"], name="🔮 Projected Path",
         line=dict(color=line_color, width=2.5, dash="dashdot"),
     ), row=1, col=1)
+
+    # Draw Trade Setup Levels (Entry, Stop Loss, TP1, TP2) directly on chart
+    setup = compute_trade_setup(df, signal, p_info, forecast)
+    fig.add_hline(
+        y=setup["entry"], line_dash="dot", line_color="rgba(255, 255, 255, 0.7)",
+        annotation_text=f"Entry ${setup['entry']:,.2f}",
+        annotation_position="top left", row=1, col=1,
+    )
+    fig.add_hline(
+        y=setup["stop_loss"], line_dash="solid", line_color="#ff3d71", line_width=1.5,
+        annotation_text=f"🛑 SL ${setup['stop_loss']:,.2f} (-{setup['sl_pct']:.1f}%)",
+        annotation_position="bottom left", row=1, col=1,
+    )
+    fig.add_hline(
+        y=setup["tp1"], line_dash="dash", line_color="#00ffa3", line_width=1.5,
+        annotation_text=f"🎯 TP1 ${setup['tp1']:,.2f} (+{setup['tp1_pct']:.0f}%)",
+        annotation_position="top left", row=1, col=1,
+    )
+    fig.add_hline(
+        y=setup["tp2"], line_dash="dash", line_color="#00e5ff", line_width=1.2,
+        annotation_text=f"🚀 TP2 ${setup['tp2']:,.2f} (+{setup['tp2_pct']:.0f}%)",
+        annotation_position="top left", row=1, col=1,
+    )
 
     # Annotate predicted target at the end of the forecast
     fig.add_annotation(
@@ -610,9 +690,19 @@ with col5:
 
 st.markdown("---")
 
-# ── All-in-One Analysis & Next-Move Prediction Chart ───────
+# ── All-in-One Analysis, Trade Setup & Next-Move Prediction Chart ───────
 p_info_summary = detect_all_patterns(df)
 fc_summary = compute_price_forecast(df, signal, p_info_summary, steps=12)
+trade_setup = compute_trade_setup(df, signal, p_info_summary, fc_summary)
+
+st.markdown("### 🎯 Recommended Trade Setup (Entry • Stop Loss • Take Profit)")
+st.markdown(f"**Status:** {trade_setup['status_label']} &nbsp;|&nbsp; **R:R (TP1 / TP2):** `1:{trade_setup['rr_tp1']}` / `1:{trade_setup['rr_tp2']}`")
+ts1, ts2, ts3, ts4, ts5 = st.columns(5)
+ts1.metric("📍 Entry Price", format_price(trade_setup["entry"]))
+ts2.metric("🛑 Stop Loss", format_price(trade_setup["stop_loss"]), delta=f"-{trade_setup['sl_pct']:.2f}%", delta_color="inverse")
+ts3.metric("🎯 TP 1", format_price(trade_setup["tp1"]), delta=f"+{trade_setup['tp1_pct']:.0f}%")
+ts4.metric("🚀 TP 2", format_price(trade_setup["tp2"]), delta=f"+{trade_setup['tp2_pct']:.0f}%")
+ts5.metric("🌕 TP 3", format_price(trade_setup["tp3"]), delta=f"+{trade_setup['tp3_pct']:.0f}%")
 
 st.markdown("### 🔮 All-in-One Technical Analysis & Next-Move Prediction (12-Candle Forecast)")
 fc1, fc2, fc3, fc4 = st.columns(4)
