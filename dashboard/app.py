@@ -48,7 +48,17 @@ st.markdown("""
 
     .stApp {
         background-color: #050510;
+        color: #f0f2f6;
         font-family: 'Inter', sans-serif;
+    }
+
+    .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p, .stApp label,
+    div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
+        color: #f0f2f6 !important;
+    }
+
+    div[data-testid="stMetricValue"] {
+        font-size: 1.4rem !important;
     }
 
     /* Glassmorphism containers */

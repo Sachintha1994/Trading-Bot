@@ -37,13 +37,20 @@ class AIAnalyst:
             try:
                 genai.configure(api_key=config.GEMINI_API_KEY)
                 
-                # Auto-detect best available model
-                available_models = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
-                
+                # Auto-detect best available text-capable Gemini model
+                excluded_keywords = ("tts", "audio", "image", "imagen", "veo", "embedding", "aqa", "robotics", "computer-use")
+                available_models = [
+                    m.name for m in genai.list_models()
+                    if "generateContent" in m.supported_generation_methods
+                    and not any(kw in m.name.lower() for kw in excluded_keywords)
+                ]
+
                 # Try to find a match or fallback
                 target = f"models/{config.LLM_MODEL_NAME}"
                 preferred = [
                     target,
+                    "models/gemini-2.5-flash",
+                    "models/gemini-2.5-pro",
                     "models/gemini-2.0-flash",
                     "models/gemini-1.5-flash",
                     "models/gemini-1.5-flash-latest",
@@ -54,7 +61,7 @@ class AIAnalyst:
                     if available_models:
                         self.model_name = available_models[0]
                     else:
-                        raise Exception("No generative models found in your account.")
+                        raise Exception("No text-capable generative models found in your account.")
 
                 self.model = genai.GenerativeModel(self.model_name)
                 logger.info("🧠 AI Analyst initialized using %s", self.model_name)
