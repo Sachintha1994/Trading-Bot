@@ -58,12 +58,13 @@ class ConfluenceStrategy:
             for key in self.weights:
                 self.weights[key] /= total
 
-    def evaluate(self, df: pd.DataFrame) -> Signal:
+    def evaluate(self, df: pd.DataFrame, mtf_trend: str = None) -> Signal:
         """
         Evaluate all indicators and produce a confluent trade signal.
 
         Args:
             df: DataFrame with all indicators already calculated.
+            mtf_trend: Optional higher-timeframe trend ("BULLISH", "BEARISH", "NEUTRAL").
 
         Returns:
             Signal with type (BUY/SELL/HOLD), confidence score, and reasoning.
@@ -118,6 +119,17 @@ class ConfluenceStrategy:
             signal_type = SignalType.SELL
         else:
             signal_type = SignalType.HOLD
+
+        # Apply Multi-Timeframe (MTF) Trend Filter if enabled
+        if getattr(config, "MTF_ENABLED", False) and mtf_trend:
+            if signal_type == SignalType.BUY and mtf_trend == "BEARISH":
+                reasons.append(f"MTF Filter ({config.MTF_TIMEFRAME}): BEARISH trend blocked BUY")
+                signal_type = SignalType.HOLD
+            elif signal_type == SignalType.SELL and mtf_trend == "BULLISH":
+                reasons.append(f"MTF Filter ({config.MTF_TIMEFRAME}): BULLISH trend blocked SELL")
+                signal_type = SignalType.HOLD
+            else:
+                reasons.append(f"MTF Filter ({config.MTF_TIMEFRAME}): {mtf_trend} trend aligned")
 
         signal = Signal(
             type=signal_type,

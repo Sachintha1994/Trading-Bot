@@ -22,11 +22,14 @@ import pandas as pd
 import config
 import importlib
 importlib.reload(config) # Force reload to pick up changes in config.py
+import json
 from core.data_engine import BinanceDataEngine
 from core.indicators import calculate_all_indicators
 from core.strategy import ConfluenceStrategy, SignalType
 from core.llm_analyst import get_analyst
+from core.sentiment import get_fear_and_greed
 from core.utils import load_trade_journal, calculate_performance, format_price, format_pct
+from backtesting.backtester import Backtester
 
 # ──────────────────────────────────────────────
 # PAGE CONFIG
@@ -532,10 +535,15 @@ st.dataframe(score_df, use_container_width=True, hide_index=True)
 
 st.markdown(f"**Composite Score: {signal.score:.4f}** | Threshold: ≥ {config.CONFLUENCE_BUY_THRESHOLD} (BUY) / ≤ {config.CONFLUENCE_SELL_THRESHOLD} (SELL)")
 
-# ── Trade History & Performance ──────────────
+# ── Trade History, Performance, AI History & Backtester ──────────────
 st.markdown("---")
 
-tab1, tab2 = st.tabs(["📋 Trade History", "📊 Performance"])
+tab1, tab2, tab3, tab4 = st.tabs([
+    "📋 Trade History",
+    "📊 Performance",
+    "🧠 AI Verdict History",
+    "🧪 Interactive Backtester",
+])
 
 with tab1:
     trades = load_trade_journal()
@@ -570,6 +578,61 @@ with tab2:
                 st.plotly_chart(eq_chart, use_container_width=True)
     else:
         st.info("No performance data available yet.")
+
+with tab3:
+    sentiment = get_fear_and_greed()
+    st.metric(
+        "😨😁 Crypto Fear & Greed Index",
+        f"{sentiment['value']} / 100",
+        sentiment["classification"],
+    )
+    ai_history_file = getattr(config, "AI_HISTORY_FILE", os.path.join(config.LOG_DIR, "ai_verdicts.json"))
+    if os.path.exists(ai_history_file):
+        try:
+            with open(ai_history_file, "r", encoding="utf-8") as f:
+                ai_records = json.load(f)
+            if ai_records:
+                ai_df = pd.DataFrame(ai_records).iloc[::-1].head(50)
+                st.dataframe(ai_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("No AI verdicts recorded yet.")
+        except Exception as e:
+            st.warning(f"Could not load AI verdict history: {e}")
+    else:
+        st.info("No AI verdicts recorded yet. Run the bot or trigger an AI analysis.")
+
+with tab4:
+    st.markdown("Run a quick historical simulation using the current Confluence Strategy.")
+    bt_col1, bt_col2, bt_col3 = st.columns(3)
+    with bt_col1:
+        bt_symbol = st.selectbox(
+            "Pair",
+            getattr(config, "TRADING_PAIRS", [config.TRADING_PAIR]),
+            key="bt_symbol",
+        )
+    with bt_col2:
+        bt_days = st.slider("Lookback Days", min_value=7, max_value=180, value=30, key="bt_days")
+    with bt_col3:
+        bt_balance = st.number_input("Initial Balance (USDT)", min_value=100.0, value=10000.0, step=500.0)
+
+    if st.button("🚀 Run Backtest", key="run_bt_btn"):
+        with st.spinner(f"Running backtest for {bt_symbol} ({bt_days} days)..."):
+            bt = Backtester(symbol=bt_symbol, initial_balance=bt_balance)
+            hist_df = bt.fetch_historical_data(days=bt_days)
+            if not hist_df.empty:
+                metrics = bt.run(hist_df)
+                if metrics:
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("Final Balance", format_price(metrics.get("final_balance", bt_balance)))
+                    m2.metric("Total Return", format_pct(metrics.get("total_return_pct", 0)))
+                    m3.metric("Win Rate", f"{metrics.get('win_rate', 0):.1f}%")
+                    m4.metric("Total Trades", metrics.get("total_trades", 0))
+                    if bt.trades:
+                        st.dataframe(pd.DataFrame(bt.trades), use_container_width=True, hide_index=True)
+                else:
+                    st.warning("Not enough data to complete backtest.")
+            else:
+                st.error("Failed to fetch historical data from Binance.")
 
 # ── Auto-refresh ─────────────────────────────
 if auto_refresh:

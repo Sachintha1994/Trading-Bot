@@ -25,17 +25,26 @@ class OrderExecutor:
     def __init__(self, data_engine: BinanceDataEngine):
         self.engine = data_engine
         self.client = data_engine.client
+        self._precision_cache: dict[str, tuple[float, int]] = {}
 
-        # Get symbol precision for proper quantity formatting
-        self.step_size, self.qty_precision = data_engine.get_step_size()
+        # Preload default symbol precision
+        self.step_size, self.qty_precision = self._get_precision(config.TRADING_PAIR)
         logger.info(
-            "📐 Order precision: step_size=%.8f, qty_decimals=%d",
-            self.step_size, self.qty_precision,
+            "📐 Order precision (%s): step_size=%.8f, qty_decimals=%d",
+            config.TRADING_PAIR, self.step_size, self.qty_precision,
         )
 
-    def _round_quantity(self, quantity: float) -> float:
+    def _get_precision(self, symbol: str) -> tuple[float, int]:
+        """Get and cache step_size and qty_precision for any trading pair."""
+        if symbol not in self._precision_cache:
+            self._precision_cache[symbol] = self.engine.get_step_size(symbol)
+        return self._precision_cache[symbol]
+
+    def _round_quantity(self, quantity: float, symbol: str = None) -> float:
         """Round quantity to the symbol's allowed step size."""
-        return round(quantity, self.qty_precision)
+        symbol = symbol or config.TRADING_PAIR
+        _, precision = self._get_precision(symbol)
+        return round(quantity, precision)
 
     def place_market_order(self, order_params: OrderParams) -> dict:
         """
@@ -47,12 +56,13 @@ class OrderExecutor:
             logger.warning("⚠ Cannot place orders without API keys — simulating order")
             return self._simulate_order(order_params)
 
-        qty = self._round_quantity(order_params.quantity)
+        qty = self._round_quantity(order_params.quantity, order_params.symbol)
+        _, precision = self._get_precision(order_params.symbol)
 
         try:
             logger.info(
                 "🚀 Placing MARKET %s order: %s %s",
-                order_params.side, f"{qty:.{self.qty_precision}f}", order_params.symbol,
+                order_params.side, f"{qty:.{precision}f}", order_params.symbol,
             )
 
             response = self.client.new_order(
@@ -72,6 +82,7 @@ class OrderExecutor:
             )
 
             # Log to trade journal
+            first_tp = order_params.tp_ladder[0] if order_params.tp_ladder else 0.0
             log_trade({
                 "timestamp": now_str(),
                 "side": order_params.side,
@@ -79,7 +90,7 @@ class OrderExecutor:
                 "entry_price": filled_price or order_params.entry_price,
                 "quantity": qty,
                 "stop_loss": order_params.stop_loss,
-                "take_profit": order_params.take_profit,
+                "take_profit": first_tp,
                 "signal_score": "",
                 "status": "OPEN",
                 "notes": f"OrderID: {order_id}",
@@ -104,7 +115,7 @@ class OrderExecutor:
             symbol: Trading pair
         """
         symbol = symbol or config.TRADING_PAIR
-        qty = self._round_quantity(quantity)
+        qty = self._round_quantity(quantity, symbol)
 
         if not self.engine.authenticated:
             logger.info("📝 Simulated close order: %s %.6f %s", side, qty, symbol)

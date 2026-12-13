@@ -8,6 +8,7 @@ and confidence scores for trade signals.
 import json
 import sys
 import os
+from datetime import datetime, timezone
 import google.generativeai as genai
 import pandas as pd
 
@@ -17,9 +18,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     import config
     from core.utils import get_logger
+    from core.sentiment import get_fear_and_greed
 except ImportError:
     import config
     from utils import get_logger
+    from sentiment import get_fear_and_greed
 
 logger = get_logger("AIAnalyst")
 
@@ -39,16 +42,19 @@ class AIAnalyst:
                 
                 # Try to find a match or fallback
                 target = f"models/{config.LLM_MODEL_NAME}"
-                if target in available_models:
-                    self.model_name = target
-                elif "models/gemini-1.5-flash" in available_models:
-                    self.model_name = "models/gemini-1.5-flash"
-                elif "models/gemini-pro" in available_models:
-                    self.model_name = "models/gemini-pro"
-                elif available_models:
-                    self.model_name = available_models[0]
-                else:
-                    raise Exception("No generative models found in your account.")
+                preferred = [
+                    target,
+                    "models/gemini-2.0-flash",
+                    "models/gemini-1.5-flash",
+                    "models/gemini-1.5-flash-latest",
+                    "models/gemini-pro",
+                ]
+                self.model_name = next((m for m in preferred if m in available_models), None)
+                if not self.model_name:
+                    if available_models:
+                        self.model_name = available_models[0]
+                    else:
+                        raise Exception("No generative models found in your account.")
 
                 self.model = genai.GenerativeModel(self.model_name)
                 logger.info("🧠 AI Analyst initialized using %s", self.model_name)
@@ -58,6 +64,31 @@ class AIAnalyst:
         else:
             logger.warning("🧠 AI Analyst is DISABLED (Check config or API key)")
 
+    def _save_verdict_history(self, symbol: str, side: str, price: float, score: float, verdict: dict):
+        """Append AI verdict to JSON history file for dashboard display."""
+        try:
+            history_file = getattr(config, "AI_HISTORY_FILE", os.path.join(config.LOG_DIR, "ai_verdicts.json"))
+            os.makedirs(os.path.dirname(history_file), exist_ok=True)
+            history = []
+            if os.path.exists(history_file):
+                with open(history_file, "r", encoding="utf-8") as f:
+                    history = json.load(f)
+            history.append({
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "symbol": symbol,
+                "proposed_side": side,
+                "price": price,
+                "confluence_score": round(score, 4),
+                "ai_action": verdict.get("action", "HOLD"),
+                "confidence": verdict.get("confidence", 0.0),
+                "reasoning": verdict.get("reasoning", ""),
+            })
+            history = history[-100:]  # Keep latest 100 verdicts
+            with open(history_file, "w", encoding="utf-8") as f:
+                json.dump(history, f, indent=2)
+        except Exception as e:
+            logger.debug("⚠ Could not save AI verdict history: %s", e)
+
     def analyze_trade(
         self,
         symbol: str,
@@ -65,42 +96,67 @@ class AIAnalyst:
         current_price: float,
         df: pd.DataFrame,
         technical_reasons: list[str],
-        confluence_score: float
+        confluence_score: float,
+        mtf_trend: str = None,
     ) -> dict:
         """
-        Send technical data to Gemini for a detailed AI assessment.
+        Send rich technical, price-action, MTF, and sentiment data to Gemini
+        for a detailed AI assessment.
         """
         if not self.enabled:
             return {"confidence": 1.0, "reasoning": "AI Analyst disabled.", "action": side}
 
         latest = df.iloc[-1]
-        
-        # Prepare data for the prompt
+
+        # Build recent price action summary (last 10 candles)
+        recent = df.tail(10)
+        recent_closes = [round(float(c), 2) for c in recent["close"].tolist()] if "close" in recent.columns else []
+        pct_change_10 = 0.0
+        if len(recent_closes) >= 2 and recent_closes[0] > 0:
+            pct_change_10 = ((recent_closes[-1] - recent_closes[0]) / recent_closes[0]) * 100
+
+        # Market sentiment (Fear & Greed Index)
+        sentiment = get_fear_and_greed()
+
+        def _fmt(val, fmt=".2f"):
+            try:
+                return format(float(val), fmt)
+            except (TypeError, ValueError):
+                return "N/A"
+
+        # Prepare rich data for the prompt
         tech_data = {
             "Symbol": symbol,
             "Proposed Action": side,
             "Current Price": f"${current_price:,.2f}",
             "Confluence Score": f"{confluence_score:.4f}",
-            "RSI": f"{latest.get('rsi', 'N/A'):.2f}",
-            "MACD Histogram": f"{latest.get('MACD_histogram', 'N/A'):.4f}",
-            "Bollinger Band %": f"{latest.get('BB_pct', 'N/A'):.2f}",
-            "Technical Signals": technical_reasons
+            "Higher Timeframe Trend": mtf_trend or "N/A",
+            "Fear & Greed Index": f"{sentiment['value']} ({sentiment['classification']})",
+            "10-Candle Price Change": f"{pct_change_10:+.2f}%",
+            "Recent Closes (last 10)": recent_closes,
+            "RSI": _fmt(latest.get("rsi")),
+            "MACD Histogram": _fmt(latest.get("MACD_histogram"), ".4f"),
+            "Bollinger Band %": _fmt(latest.get("BB_pct")),
+            "ATR (Volatility)": _fmt(latest.get("ATR")),
+            "Technical Signals": technical_reasons,
         }
 
         prompt = f"""
-        You are a professional crypto trading analyst. 
-        Review the following technical analysis data for {symbol} and provide your final verdict on a {side} trade.
+        You are a senior institutional crypto trading analyst.
+        Review the following technical indicators, recent price action, higher-timeframe trend,
+        and market sentiment for {symbol}, and provide your final verdict on a {side} trade.
 
-        TECHNICAL DATA:
+        MARKET & TECHNICAL DATA:
         {json.dumps(tech_data, indent=2)}
 
         TASKS:
-        1. Evaluate the strength of this {side} signal.
-        2. Provide a brief 2-3 sentence reasoning.
-        3. Assign a confidence score between 0.0 and 1.0.
-        4. Suggest a final 'Action': BUY, SELL, or HOLD.
+        1. Evaluate the strength and risk/reward of this {side} signal.
+        2. Consider whether recent price action, higher-timeframe trend, and sentiment support the trade.
+        3. Provide a concise 2-3 sentence reasoning.
+        4. Assign a confidence score between 0.0 and 1.0.
+        5. Suggest a final 'action': BUY, SELL, or HOLD.
 
-        Return ONLY a JSON object in this format:
+        Return ONLY a valid JSON object in this exact format:
         {{
             "action": "BUY/SELL/HOLD",
             "confidence": 0.85,
@@ -111,12 +167,13 @@ class AIAnalyst:
         try:
             response = self.model.generate_content(prompt)
             # Handle possible markdown formatting in response
-            text = response.text.strip().replace("```json", "").replace("```", "")
+            text = response.text.strip().replace("```json", "").replace("```", "").strip()
             result = json.loads(text)
-            
+
             logger.info("🧠 AI Verdict: %s (Confidence: %.2f)", result.get("action"), result.get("confidence", 0))
             logger.info("   Reasoning: %s", result.get("reasoning"))
-            
+
+            self._save_verdict_history(symbol, side, current_price, confluence_score, result)
             return result
         except Exception as e:
             logger.error("❌ AI Analyst failed: %s", e)

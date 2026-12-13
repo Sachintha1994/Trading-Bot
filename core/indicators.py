@@ -141,6 +141,28 @@ def calculate_volume_analysis(df: pd.DataFrame, multiplier: float = None) -> pd.
     return result
 
 
+def calculate_atr(df: pd.DataFrame, period: int = None) -> pd.Series:
+    """
+    Calculate Average True Range (ATR) for volatility-adjusted Stop Loss.
+    """
+    period = period or config.ATR_PERIOD
+    atr = ta.atr(df["high"], df["low"], df["close"], length=period)
+    if atr is not None:
+        atr.name = "ATR"
+    return atr
+
+
+def calculate_trend_ema(df: pd.DataFrame, period: int = None) -> pd.Series:
+    """
+    Calculate long-term Trend EMA (default 200) for Multi-Timeframe trend filtering.
+    """
+    period = period or config.MTF_EMA_PERIOD
+    trend_ema = ta.ema(df["close"], length=period)
+    if trend_ema is not None:
+        trend_ema.name = "EMA_trend"
+    return trend_ema
+
+
 def calculate_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
     """
     Calculate ALL technical indicators and append them to the DataFrame.
@@ -182,6 +204,16 @@ def calculate_all_indicators(df: pd.DataFrame) -> pd.DataFrame:
     # Volume Analysis
     vol = calculate_volume_analysis(result)
     result = pd.concat([result, vol], axis=1)
+
+    # ATR (Volatility for Dynamic Stop Loss)
+    atr = calculate_atr(result)
+    if atr is not None:
+        result["ATR"] = atr
+
+    # Trend EMA (EMA 200)
+    trend_ema = calculate_trend_ema(result)
+    if trend_ema is not None:
+        result["EMA_trend"] = trend_ema
 
     logger.debug(
         "📐 Indicators calculated — RSI: %.1f | MACD: %.2f | BB_pct: %.2f",

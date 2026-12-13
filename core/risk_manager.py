@@ -5,6 +5,8 @@ Enforces position sizing, stop-loss/take-profit, drawdown limits,
 and cooldown periods to protect capital.
 """
 
+import json
+import os
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 
@@ -56,6 +58,47 @@ class RiskManager:
     def __init__(self):
         self.state = RiskState()
         self._load_daily_state()
+        self._load_state()
+
+    def _save_state(self):
+        """Persist open position and risk state to disk so restarts don't lose active trades."""
+        try:
+            os.makedirs(os.path.dirname(config.STATE_FILE), exist_ok=True)
+            payload = {
+                "open_position": self.state.open_position,
+                "cooldown_remaining": self.state.cooldown_remaining,
+                "consecutive_losses": self.state.consecutive_losses,
+                "is_halted": self.state.is_halted,
+                "halt_reason": self.state.halt_reason,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            with open(config.STATE_FILE, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+        except Exception as e:
+            logger.warning("⚠ Failed to save bot state: %s", e)
+
+    def _load_state(self):
+        """Restore persisted open position and risk state from disk if available."""
+        if not os.path.exists(config.STATE_FILE):
+            return
+        try:
+            with open(config.STATE_FILE, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            if payload.get("open_position"):
+                self.state.open_position = payload["open_position"]
+                logger.info(
+                    "♻️ Restored open position from disk: %s %s @ $%.2f (Stage %d)",
+                    self.state.open_position.get("side"),
+                    self.state.open_position.get("symbol", config.TRADING_PAIR),
+                    self.state.open_position.get("entry_price", 0),
+                    self.state.open_position.get("current_stage", 0),
+                )
+            self.state.cooldown_remaining = int(payload.get("cooldown_remaining", 0))
+            if payload.get("is_halted"):
+                self.state.is_halted = True
+                self.state.halt_reason = payload.get("halt_reason", "Restored halt state")
+        except Exception as e:
+            logger.warning("⚠ Failed to load bot state: %s", e)
 
     def _load_daily_state(self):
         """Load today's P&L from the trade journal."""
@@ -95,6 +138,8 @@ class RiskManager:
         current_price: float,
         available_balance: float,
         signal_score: float,
+        symbol: str = None,
+        atr: float = None,
     ) -> tuple[bool, OrderParams | None, str]:
         """
         Validate whether a trade should be executed.
@@ -104,10 +149,13 @@ class RiskManager:
             current_price: Current market price
             available_balance: Available USDT balance
             signal_score: Confluence score (0.0-1.0)
+            symbol: Trading pair symbol (defaults to config.TRADING_PAIR)
+            atr: Optional ATR value for volatility-adjusted dynamic Stop Loss
 
         Returns:
             (approved, order_params, reason)
         """
+        symbol = symbol or config.TRADING_PAIR
         # ── Check 1: Is the bot halted? ─────────
         if self.state.is_halted:
             return False, None, f"Bot is HALTED: {self.state.halt_reason}"
@@ -135,9 +183,15 @@ class RiskManager:
                 f"(after {self.state.consecutive_losses} consecutive losses)"
             )
 
-        # ── Check 5: Calculate position size ────
+        # ── Check 5: Calculate position size (ATR-dynamic or fixed SL) ────
         risk_amount = available_balance * config.RISK_PER_TRADE
-        stop_distance = current_price * config.STOP_LOSS_PCT
+        if getattr(config, "ATR_SL_ENABLED", False) and atr and atr > 0 and current_price > 0:
+            raw_sl_pct = (atr * config.ATR_SL_MULTIPLIER) / current_price
+            sl_pct = max(config.ATR_SL_MIN_PCT, min(config.ATR_SL_MAX_PCT, raw_sl_pct))
+        else:
+            sl_pct = config.STOP_LOSS_PCT
+
+        stop_distance = current_price * sl_pct
 
         if stop_distance <= 0:
             return False, None, "Invalid stop distance"
@@ -171,12 +225,12 @@ class RiskManager:
                 tp_ladder_prices.append(round(current_price * (1 - pct), 2))
 
         if side == "BUY":
-            stop_loss = current_price * (1 - config.STOP_LOSS_PCT)
+            stop_loss = current_price * (1 - sl_pct)
         else:
-            stop_loss = current_price * (1 + config.STOP_LOSS_PCT)
+            stop_loss = current_price * (1 + sl_pct)
 
         order_params = OrderParams(
-            symbol=config.TRADING_PAIR,
+            symbol=symbol,
             side=side,
             quantity=round(quantity, 6),
             entry_price=current_price,
@@ -186,17 +240,19 @@ class RiskManager:
             risk_usdt=round(risk_amount, 2)
         )
 
+        first_tp = order_params.tp_ladder[0] if order_params.tp_ladder else 0.0
         logger.info(
-            "✅ Trade validated: %s %.6f %s @ $%.2f | SL: $%.2f | TP: $%.2f | Risk: $%.2f",
-            side, quantity, config.TRADING_PAIR, current_price,
-            order_params.stop_loss, order_params.take_profit, risk_amount,
+            "✅ Trade validated: %s %.6f %s @ $%.2f | SL: $%.2f (%.2f%%) | TP1: $%.2f | Risk: $%.2f",
+            side, quantity, symbol, current_price,
+            order_params.stop_loss, sl_pct * 100, first_tp, risk_amount,
         )
 
         return True, order_params, "Trade approved"
 
     def register_open_position(self, order_params: OrderParams):
-        """Record that a position has been opened."""
+        """Record that a position has been opened and persist to disk."""
         self.state.open_position = {
+            "symbol": order_params.symbol,
             "side": order_params.side,
             "entry_price": order_params.entry_price,
             "quantity": order_params.quantity,
@@ -205,6 +261,7 @@ class RiskManager:
             "current_stage": 0,
             "opened_at": datetime.now(timezone.utc).isoformat(),
         }
+        self._save_state()
         logger.info("📌 Position opened: %s", self.state.open_position)
 
     def close_position(self, exit_price: float) -> dict:
@@ -253,8 +310,9 @@ class RiskManager:
         else:
             self.state.consecutive_losses = 0
 
-        # Clear position
+        # Clear position and persist state
         self.state.open_position = {}
+        self._save_state()
 
         emoji = "🟢" if pnl_usdt >= 0 else "🔴"
         logger.info(
@@ -299,6 +357,7 @@ class RiskManager:
                     
                     pos["current_stage"] = new_stage
                     pos["stop_loss"] = new_sl
+                    self._save_state()
                     return "TP_STAGE_UP"
                 else:
                     # Haven't reached this or any further milestone
@@ -327,6 +386,7 @@ class RiskManager:
                     
                     pos["current_stage"] = new_stage
                     pos["stop_loss"] = new_sl
+                    self._save_state()
                     return "TP_STAGE_UP"
                 else:
                     break
