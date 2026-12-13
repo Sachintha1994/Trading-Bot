@@ -1,6 +1,5 @@
 binance-connector>=3.0.0
 pandas>=2.0.0
-pandas-ta>=0.3.14b1
 numpy>=1.24.0
 python-dotenv>=1.0.0
 streamlit>=1.30.0
