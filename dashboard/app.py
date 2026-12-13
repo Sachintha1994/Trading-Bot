@@ -188,10 +188,71 @@ def fetch_price(symbol: str):
 
 
 # ──────────────────────────────────────────────
-# CHART BUILDERS
+# CHART BUILDERS & NEXT-MOVE FORECAST
 # ──────────────────────────────────────────────
+def compute_price_forecast(df: pd.DataFrame, signal, p_info: dict, steps: int = 12) -> dict:
+    """
+    Combine Confluence Score, Pattern Score, EMA momentum, and ATR volatility
+    to project the likely next-move price path and confidence cone.
+    """
+    last_time = df.index[-1]
+    last_close = float(df["close"].iloc[-1])
+    atr = float(df["ATR"].iloc[-1]) if "ATR" in df.columns and pd.notna(df["ATR"].iloc[-1]) else last_close * 0.01
+
+    # Infer candle step duration
+    if len(df) >= 2:
+        step_delta = df.index[-1] - df.index[-2]
+    else:
+        step_delta = pd.Timedelta(hours=1)
+
+    # Directional bias (-1.0 bearish to +1.0 bullish)
+    conf_bias = ((signal.score if signal else 0.5) - 0.5) * 2.0
+    pat_bias = (p_info.get("score", 0.5) - 0.5) * 2.0
+    ema_bias = 0.0
+    if "EMA_short" in df.columns and "EMA_long" in df.columns:
+        ema_diff = float(df["EMA_short"].iloc[-1] - df["EMA_long"].iloc[-1])
+        ema_bias = max(-1.0, min(1.0, ema_diff / max(atr, 1e-9)))
+
+    combined_bias = (0.50 * conf_bias) + (0.30 * pat_bias) + (0.20 * ema_bias)
+    combined_bias = max(-1.0, min(1.0, combined_bias))
+
+    # Build projected timestamps and price path
+    future_times = [last_time + step_delta * i for i in range(0, steps + 1)]
+    projected = [last_close]
+    upper_band = [last_close]
+    lower_band = [last_close]
+
+    drift_per_step = combined_bias * atr * 0.35
+    for i in range(1, steps + 1):
+        mid = last_close + drift_per_step * i
+        spread = atr * (i ** 0.5) * 0.65
+        projected.append(round(mid, 2))
+        upper_band.append(round(mid + spread, 2))
+        lower_band.append(round(mid - spread, 2))
+
+    target_price = projected[-1]
+    expected_pct = ((target_price - last_close) / max(last_close, 1e-9)) * 100.0
+    if combined_bias >= 0.15:
+        direction = "BULLISH 📈"
+    elif combined_bias <= -0.15:
+        direction = "BEARISH 📉"
+    else:
+        direction = "SIDEWAYS / NEUTRAL ⚖️"
+
+    return {
+        "times": future_times,
+        "projected": projected,
+        "upper": upper_band,
+        "lower": lower_band,
+        "target_price": target_price,
+        "expected_pct": expected_pct,
+        "direction": direction,
+        "bias": combined_bias,
+    }
+
+
 def create_main_chart(df: pd.DataFrame, signal=None):
-    """Create an interactive candlestick chart with indicators."""
+    """Create an all-in-one interactive candlestick chart with indicators, patterns & forecast."""
 
     fig = make_subplots(
         rows=3, cols=1,
@@ -265,6 +326,57 @@ def create_main_chart(df: pd.DataFrame, signal=None):
             x=df.index, y=df["VWAP"], name="VWAP",
             line=dict(color="#e040fb", width=1, dash="dash"),
         ), row=1, col=1)
+
+    # Next-Move Price Prediction Cone & Projected Path
+    forecast = compute_price_forecast(df, signal, p_info, steps=12)
+    cone_color = "rgba(0, 255, 163, 0.12)" if forecast["bias"] >= 0 else "rgba(255, 82, 82, 0.12)"
+    line_color = "#00ffa3" if forecast["bias"] >= 0 else "#ff5252"
+
+    fig.add_trace(go.Scatter(
+        x=forecast["times"], y=forecast["upper"], name="Forecast Upper",
+        line=dict(color="rgba(0,0,0,0)"), showlegend=False, hoverinfo="skip",
+    ), row=1, col=1)
+    fig.add_trace(go.Scatter(
+        x=forecast["times"], y=forecast["lower"], name="Forecast Cone",
+        line=dict(color="rgba(0,0,0,0)"), fill="tonexty", fillcolor=cone_color,
+        showlegend=True, hoverinfo="skip",
+    ), row=1, col=1)
+    fig.add_trace(go.Scatter(
+        x=forecast["times"], y=forecast["projected"], name="🔮 Projected Path",
+        line=dict(color=line_color, width=2.5, dash="dashdot"),
+    ), row=1, col=1)
+
+    # Annotate predicted target at the end of the forecast
+    fig.add_annotation(
+        x=forecast["times"][-1],
+        y=forecast["target_price"],
+        text=f"🔮 Target: ${forecast['target_price']:,.2f} ({forecast['expected_pct']:+.2f}%)",
+        showarrow=True,
+        arrowhead=2,
+        arrowcolor=line_color,
+        bgcolor="rgba(10, 10, 26, 0.9)",
+        bordercolor=line_color,
+        font=dict(color=line_color, size=12),
+        row=1, col=1,
+    )
+
+    # Annotate active pattern directly on the latest candle
+    if p_info["patterns"]:
+        top_pat = p_info["patterns"][0]
+        pat_color = "#00ffa3" if top_pat["type"] == "BULLISH" else "#ff5252" if top_pat["type"] == "BEARISH" else "#ffd740"
+        fig.add_annotation(
+            x=df.index[-1],
+            y=float(df["high"].iloc[-1]),
+            text=f"📐 {top_pat['name']}",
+            showarrow=True,
+            arrowhead=2,
+            ay=-35,
+            arrowcolor=pat_color,
+            bgcolor="rgba(10, 10, 26, 0.9)",
+            bordercolor=pat_color,
+            font=dict(color=pat_color, size=11),
+            row=1, col=1,
+        )
 
     # RSI
     if "rsi" in df.columns:
@@ -493,8 +605,17 @@ with col5:
 
 st.markdown("---")
 
-# ── Main Chart ───────────────────────────────
-st.markdown("### 📊 Price Chart with Indicators")
+# ── All-in-One Analysis & Next-Move Prediction Chart ───────
+p_info_summary = detect_all_patterns(df)
+fc_summary = compute_price_forecast(df, signal, p_info_summary, steps=12)
+
+st.markdown("### 🔮 All-in-One Technical Analysis & Next-Move Prediction (12-Candle Forecast)")
+fc1, fc2, fc3, fc4 = st.columns(4)
+fc1.metric("Predicted Bias", fc_summary["direction"])
+fc2.metric("Projected Target", format_price(fc_summary["target_price"]), delta=f"{fc_summary['expected_pct']:+.2f}%")
+fc3.metric("Expected Range", f"{format_price(fc_summary['lower'][-1])} – {format_price(fc_summary['upper'][-1])}")
+fc4.metric("Key S / R", f"{format_price(p_info_summary['support'])} / {format_price(p_info_summary['resistance'])}")
+
 fig = create_main_chart(df, signal)
 st.plotly_chart(fig, use_container_width=True)
 
