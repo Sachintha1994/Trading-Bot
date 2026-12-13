@@ -53,6 +53,13 @@ st.markdown("""
         font-family: 'Inter', sans-serif;
     }
 
+    .block-container {
+        max-width: 98% !important;
+        padding-left: 1rem !important;
+        padding-right: 1rem !important;
+        padding-top: 1.5rem !important;
+    }
+
     .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p, .stApp label,
     div[data-testid="stMetricValue"], div[data-testid="stMetricLabel"] {
         color: #f0f2f6 !important;
@@ -189,8 +196,8 @@ def create_main_chart(df: pd.DataFrame, signal=None):
     fig = make_subplots(
         rows=3, cols=1,
         shared_xaxes=True,
-        vertical_spacing=0.03,
-        row_heights=[0.6, 0.2, 0.2],
+        vertical_spacing=0.025,
+        row_heights=[0.72, 0.14, 0.14],
         subplot_titles=("", "RSI", "Volume"),
     )
 
@@ -290,7 +297,7 @@ def create_main_chart(df: pd.DataFrame, signal=None):
     # Layout
     fig.update_layout(
         template="plotly_dark",
-        height=700,
+        height=950,
         margin=dict(l=0, r=0, t=30, b=0),
         paper_bgcolor="#0a0a1a",
         plot_bgcolor="#0a0a1a",
