@@ -560,7 +560,12 @@ with st.sidebar:
 # ──────────────────────────────────────────────
 # MAIN CONTENT
 # ──────────────────────────────────────────────
+from datetime import datetime, timezone
 st.markdown("# 🤖 Binance Trading Bot Dashboard")
+st.caption(
+    f"🟢 LIVE • Last updated: **{datetime.now(timezone.utc).strftime('%H:%M:%S UTC')}** "
+    f"• Auto-refresh: {'Every ' + str(config.DASHBOARD_REFRESH_SECONDS) + 's' if auto_refresh else 'OFF'}"
+)
 
 # Fetch data
 df = fetch_market_data(symbol, interval, candles)
@@ -803,12 +808,6 @@ with tab4:
             else:
                 st.error("Failed to fetch historical data from Binance.")
 
-# ── Auto-refresh ─────────────────────────────
-if auto_refresh:
-    import time
-    time.sleep(0.1)  # Small delay for rendering
-    st.cache_data.clear()
-
 # Footer
 st.markdown("---")
 st.markdown(
@@ -818,3 +817,10 @@ st.markdown(
     '</div>',
     unsafe_allow_html=True,
 )
+
+# ── Live Auto-Refresh Loop ───────────────────
+if auto_refresh:
+    import time
+    time.sleep(config.DASHBOARD_REFRESH_SECONDS)
+    st.cache_data.clear()
+    st.rerun()
