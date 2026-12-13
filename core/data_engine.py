@@ -35,6 +35,7 @@ class BinanceDataEngine:
             )
             self.authenticated = True
 
+        self.public_data_client = Spot(base_url="https://data-api.binance.vision")
         mode = "TESTNET" if config.USE_TESTNET else "LIVE"
         logger.info("🔗 Connected to Binance (%s)", mode)
 
@@ -57,8 +58,12 @@ class BinanceDataEngine:
         try:
             raw = self.client.klines(symbol=symbol, interval=interval, limit=limit)
         except (ClientError, ServerError) as e:
-            logger.error("❌ Failed to fetch klines: %s", e)
-            return pd.DataFrame()
+            logger.warning("⚠ Primary klines fetch failed (%s), falling back to data-api.binance.vision", e)
+            try:
+                raw = self.public_data_client.klines(symbol=symbol, interval=interval, limit=limit)
+            except (ClientError, ServerError) as e2:
+                logger.error("❌ Failed to fetch klines from fallback: %s", e2)
+                return pd.DataFrame()
 
         if not raw:
             logger.warning("⚠ No kline data returned for %s", symbol)
@@ -94,8 +99,13 @@ class BinanceDataEngine:
             logger.debug("💲 %s price: %.2f", symbol, price)
             return price
         except (ClientError, ServerError) as e:
-            logger.error("❌ Failed to get price: %s", e)
-            return 0.0
+            logger.warning("⚠ Primary price fetch failed (%s), falling back to data-api.binance.vision", e)
+            try:
+                ticker = self.public_data_client.ticker_price(symbol=symbol)
+                return float(ticker["price"])
+            except (ClientError, ServerError) as e2:
+                logger.error("❌ Failed to get price from fallback: %s", e2)
+                return 0.0
 
     def get_account_balance(self, asset: str = None) -> float:
         """Get the available balance for a specific asset."""
