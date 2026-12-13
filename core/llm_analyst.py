@@ -19,10 +19,12 @@ try:
     import config
     from core.utils import get_logger
     from core.sentiment import get_fear_and_greed
+    from core.patterns import detect_all_patterns
 except ImportError:
     import config
     from utils import get_logger
     from sentiment import get_fear_and_greed
+    from patterns import detect_all_patterns
 
 logger = get_logger("AIAnalyst")
 
@@ -122,8 +124,9 @@ class AIAnalyst:
         if len(recent_closes) >= 2 and recent_closes[0] > 0:
             pct_change_10 = ((recent_closes[-1] - recent_closes[0]) / recent_closes[0]) * 100
 
-        # Market sentiment (Fear & Greed Index)
+        # Market sentiment (Fear & Greed Index) & Chart/Candlestick Patterns
         sentiment = get_fear_and_greed()
+        pattern_info = detect_all_patterns(df)
 
         def _fmt(val, fmt=".2f"):
             try:
@@ -139,6 +142,9 @@ class AIAnalyst:
             "Confluence Score": f"{confluence_score:.4f}",
             "Higher Timeframe Trend": mtf_trend or "N/A",
             "Fear & Greed Index": f"{sentiment['value']} ({sentiment['classification']})",
+            "Detected Patterns": [f"{p['name']} ({p['type']}): {p['detail']}" for p in pattern_info["patterns"]] or ["None"],
+            "Support Level": f"${pattern_info['support']:,.2f}",
+            "Resistance Level": f"${pattern_info['resistance']:,.2f}",
             "10-Candle Price Change": f"{pct_change_10:+.2f}%",
             "Recent Closes (last 10)": recent_closes,
             "RSI": _fmt(latest.get("rsi")),

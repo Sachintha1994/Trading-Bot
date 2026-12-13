@@ -27,6 +27,7 @@ from core.data_engine import BinanceDataEngine
 from core.indicators import calculate_all_indicators
 from core.strategy import ConfluenceStrategy, SignalType
 from core.llm_analyst import get_analyst
+from core.patterns import detect_all_patterns
 from core.sentiment import get_fear_and_greed
 from core.utils import load_trade_journal, calculate_performance, format_price, format_pct
 from backtesting.backtester import Backtester
@@ -235,6 +236,21 @@ def create_main_chart(df: pd.DataFrame, signal=None):
             x=df.index, y=df["EMA_long"], name=f"EMA {config.EMA_LONG}",
             line=dict(color="#40c4ff", width=1.5),
         ), row=1, col=1)
+
+    # Support & Resistance levels
+    p_info = detect_all_patterns(df)
+    if p_info["resistance"] > 0:
+        fig.add_hline(
+            y=p_info["resistance"], line_dash="dash", line_color="rgba(255, 82, 82, 0.7)",
+            annotation_text=f"Resistance ${p_info['resistance']:,.2f}",
+            annotation_position="top right", row=1, col=1,
+        )
+    if p_info["support"] > 0:
+        fig.add_hline(
+            y=p_info["support"], line_dash="dash", line_color="rgba(0, 230, 118, 0.7)",
+            annotation_text=f"Support ${p_info['support']:,.2f}",
+            annotation_position="bottom right", row=1, col=1,
+        )
 
     # VWAP
     if "VWAP" in df.columns:
@@ -505,6 +521,21 @@ if config.LLM_ANALYST_ENABLED and config.GEMINI_API_KEY:
         
         with c2:
             st.info(ai_verdict.get("reasoning", "No reasoning provided."))
+
+# ── Chart & Candlestick Patterns ─────────────
+pattern_data = detect_all_patterns(df)
+st.markdown("### 📐 Chart & Candlestick Patterns")
+p_col1, p_col2, p_col3 = st.columns(3)
+p_col1.metric("Support Level", format_price(pattern_data["support"]))
+p_col2.metric("Resistance Level", format_price(pattern_data["resistance"]))
+p_col3.metric("Pattern Score", f"{pattern_data['score']:.2f}")
+
+if pattern_data["patterns"]:
+    for p in pattern_data["patterns"]:
+        badge = "🟢" if p["type"] == "BULLISH" else "🔴" if p["type"] == "BEARISH" else "🟡"
+        st.info(f"{badge} **{p['name']}** ({p['category']} • {p['type']}) — {p['detail']}")
+else:
+    st.caption("No active reversal or breakout patterns on the current candle.")
 
 # ── Indicator Details ────────────────────────
 st.markdown("### 🔍 Signal Breakdown")

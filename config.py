@@ -88,12 +88,13 @@ CONFLUENCE_SELL_THRESHOLD = 0.35  # Score ≤ 0.35 → SELL signal
 
 # Indicator weights (must sum to 1.0)
 INDICATOR_WEIGHTS = {
-    "rsi": 0.20,
-    "macd": 0.25,
-    "bollinger": 0.20,
-    "ema_cross": 0.15,
-    "volume": 0.10,
-    "vwap": 0.10,
+    "rsi": 0.17,
+    "macd": 0.22,
+    "bollinger": 0.17,
+    "ema_cross": 0.13,
+    "volume": 0.08,
+    "vwap": 0.08,
+    "patterns": 0.15,
 }
 
 # ──────────────────────────────────────────────

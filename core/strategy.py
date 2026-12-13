@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 import config
+from core.patterns import detect_all_patterns
 from core.utils import get_logger
 
 logger = get_logger("Strategy")
@@ -106,6 +107,11 @@ class ConfluenceStrategy:
         # ── VWAP ─────────────────────────────────
         scores["vwap"], vwap_reason = self._score_vwap(latest)
         reasons.append(vwap_reason)
+
+        # ── Candlestick & Chart Patterns ─────────
+        pattern_info = detect_all_patterns(df)
+        scores["patterns"] = pattern_info["score"]
+        reasons.append(pattern_info["summary"])
 
         # ── Calculate weighted composite score ───
         composite = 0.0
