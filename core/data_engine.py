@@ -4,6 +4,8 @@ Binance Trading Bot — Data Engine
 Handles all Binance API interaction: market data, account info, and order queries.
 """
 
+import json
+import urllib.request
 import pandas as pd
 from binance.spot import Spot
 from binance.error import ClientError, ServerError
@@ -35,7 +37,10 @@ class BinanceDataEngine:
             )
             self.authenticated = True
 
-        self.public_data_client = Spot(base_url="https://data-api.binance.vision")
+        self.fallback_clients = [
+            ("data-api.binance.vision", Spot(base_url="https://data-api.binance.vision")),
+            ("api.binance.us", Spot(base_url="https://api.binance.us")),
+        ]
         mode = "TESTNET" if config.USE_TESTNET else "LIVE"
         logger.info("🔗 Connected to Binance (%s)", mode)
 
@@ -55,18 +60,26 @@ class BinanceDataEngine:
         interval = interval or config.TIMEFRAME
         limit = limit or config.KLINE_LIMIT
 
+        raw = None
         try:
             raw = self.client.klines(symbol=symbol, interval=interval, limit=limit)
-        except (ClientError, ServerError) as e:
-            logger.warning("⚠ Primary klines fetch failed (%s), falling back to data-api.binance.vision", e)
-            try:
-                raw = self.public_data_client.klines(symbol=symbol, interval=interval, limit=limit)
-            except (ClientError, ServerError) as e2:
-                logger.error("❌ Failed to fetch klines from fallback: %s", e2)
-                return pd.DataFrame()
+        except Exception as e:
+            logger.warning("⚠ Primary klines fetch failed (%s), trying fallbacks...", e)
+            for name, fb_client in self.fallback_clients:
+                try:
+                    raw = fb_client.klines(symbol=symbol, interval=interval, limit=limit)
+                    if raw:
+                        logger.info("✅ Loaded klines for %s via %s", symbol, name)
+                        break
+                except Exception as e2:
+                    logger.warning("⚠ Fallback %s failed: %s", name, e2)
 
         if not raw:
-            logger.warning("⚠ No kline data returned for %s", symbol)
+            # Final US-friendly public fallback: Coinbase Exchange Candles API
+            cb_df = self._fetch_coinbase_klines(symbol, interval, limit)
+            if not cb_df.empty:
+                return cb_df
+            logger.error("❌ All market data endpoints failed for %s", symbol)
             return pd.DataFrame()
 
         df = pd.DataFrame(raw, columns=[
@@ -98,14 +111,45 @@ class BinanceDataEngine:
             price = float(ticker["price"])
             logger.debug("💲 %s price: %.2f", symbol, price)
             return price
-        except (ClientError, ServerError) as e:
-            logger.warning("⚠ Primary price fetch failed (%s), falling back to data-api.binance.vision", e)
-            try:
-                ticker = self.public_data_client.ticker_price(symbol=symbol)
-                return float(ticker["price"])
-            except (ClientError, ServerError) as e2:
-                logger.error("❌ Failed to get price from fallback: %s", e2)
-                return 0.0
+        except Exception as e:
+            logger.warning("⚠ Primary price fetch failed (%s), trying fallbacks...", e)
+            for name, fb_client in self.fallback_clients:
+                try:
+                    ticker = fb_client.ticker_price(symbol=symbol)
+                    return float(ticker["price"])
+                except Exception:
+                    continue
+            return 0.0
+
+    def _fetch_coinbase_klines(self, symbol: str, interval: str, limit: int) -> pd.DataFrame:
+        """US-friendly fallback using Coinbase Exchange public candles API."""
+        granularity_map = {
+            "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 21600, "1d": 86400
+        }
+        granularity = granularity_map.get(interval, 3600)
+        base = symbol.replace("USDT", "").replace("USD", "")
+        product_id = f"{base}-USD"
+        url = f"https://api.exchange.coinbase.com/products/{product_id}/candles?granularity={granularity}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Binance-AI-Trading-Bot/2.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if not data:
+                return pd.DataFrame()
+            # Coinbase returns [time, low, high, open, close, volume] newest-first
+            data = list(reversed(data[:limit]))
+            df = pd.DataFrame(data, columns=["open_time", "low", "high", "open", "close", "volume"])
+            df["open_time"] = pd.to_datetime(df["open_time"], unit="s", utc=True)
+            df["close_time"] = df["open_time"] + pd.to_timedelta(granularity, unit="s")
+            for col in ["open", "high", "low", "close", "volume"]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = df[["open_time", "open", "high", "low", "close", "volume", "close_time"]].copy()
+            df.set_index("open_time", inplace=True)
+            logger.info("✅ Loaded %d candles for %s via Coinbase fallback", len(df), product_id)
+            return df
+        except Exception as e:
+            logger.warning("⚠ Coinbase fallback failed for %s: %s", product_id, e)
+            return pd.DataFrame()
 
     def get_account_balance(self, asset: str = None) -> float:
         """Get the available balance for a specific asset."""
