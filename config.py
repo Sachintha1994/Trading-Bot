@@ -142,4 +142,4 @@ AI_HISTORY_FILE = os.path.join(LOG_DIR, "ai_verdicts.json")
 # ──────────────────────────────────────────────
 # DASHBOARD
 # ──────────────────────────────────────────────
-DASHBOARD_REFRESH_SECONDS = 10
+DASHBOARD_REFRESH_SECONDS = 1
